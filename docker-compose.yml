@@ -1,0 +1,95 @@
+version: '3.8'
+
+services:
+  # Elasticsearch for logging
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.12.0
+    container_name: calc-elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    ports:
+      - "9200:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    networks:
+      - calc-network
+
+  # Kibana for log visualization
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.12.0
+    container_name: calc-kibana
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    ports:
+      - "5601:5601"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:5601/api/status || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    networks:
+      - calc-network
+
+  # Processing service
+  service:
+    build:
+      context: ./service
+      dockerfile: Dockerfile
+    container_name: calc-service
+    environment:
+      - ELASTICSEARCH_HOST=http://elasticsearch:9200
+      - MAX_WORKERS=10
+    ports:
+      - "8000:8000"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    networks:
+      - calc-network
+
+  # Client
+  client:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+    container_name: calc-client
+    environment:
+      - SERVICE_URL=http://service:8000
+      - OPERATIONS_FILE=/app/operations.txt
+      - MAX_RETRIES=3
+      - INITIAL_BACKOFF=1.0
+      - MAX_BACKOFF=30.0
+      - REQUEST_TIMEOUT=30
+    volumes:
+      - ./operations.txt:/app/operations.txt:ro
+    depends_on:
+      service:
+        condition: service_healthy
+    networks:
+      - calc-network
+
+volumes:
+  es-data:
+    driver: local
+
+networks:
+  calc-network:
+    driver: bridge
